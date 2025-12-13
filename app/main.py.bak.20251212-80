@@ -1,0 +1,188 @@
+"""
+项目主入口文件
+backend/app/main.py
+上次更新：2025/12/1
+"""
+import sentry_sdk
+from fastapi import FastAPI, Request  # 新增Request导入（异常处理器需要）
+from fastapi.staticfiles import StaticFiles
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.routing import APIRoute
+from starlette.middleware.cors import CORSMiddleware
+from pathlib import Path
+from fastapi.openapi.utils import get_openapi  # 导入OpenAPI工具
+
+from app.api.main import api_router
+from app.core.config import settings
+from app.di.container import Container  # 导入DI容器
+import app.core.events  # 导入事件监听器
+from fastapi.responses import JSONResponse
+from app.core.exceptions import AppException
+from app.core.responses import ErrorResponse
+# 修复1：正确导入SQLAlchemy异常（首字母大写+驼峰命名）
+from sqlalchemy.exc import IntegrityError
+
+# 修复2：删除无效的小写别名定义（无需此代码）
+
+def custom_generate_unique_id(route: APIRoute) -> str:
+    """增强路由ID生成函数，处理无tags情况"""
+    if not route.tags:
+        return f"untagged-{route.name}"
+    return f"{route.tags[0]}-{route.name}" if route.tags else f"notag-{route.name}"
+
+# Sentry初始化
+if settings.SENTRY_DSN and settings.ENVIRONMENT != "local":
+    sentry_sdk.init(dsn=str(settings.SENTRY_DSN), enable_tracing=True)
+
+
+def create_app() -> FastAPI:
+    # 事件监听器会自动注册，无需额外代码
+    # 1. 初始化DI容器
+    container = Container()
+    container.wire(modules=[
+        "app.api.v1.endpoints.users",  # 用户API模块（需注入Service）
+        "app.api.v1.endpoints.login",  # 登录API
+        "app.api.v1.endpoints.roles",  # 角色API
+        "app.api.v1.endpoints.manual_doc_endpoint",  # 新增开发手册API
+        "app.api.deps"  # 认证依赖模块（需注入AuthService）
+    ])
+
+    # 2. 定义OAuth2重定向URL（关键：与Swagger配置一致）
+    swagger_ui_oauth2_redirect_url = "/docs/oauth2-redirect"
+
+    # 3. 创建FastAPI应用（保留自定义Swagger配置）
+    app = FastAPI(
+        docs_url=None,  # 禁用默认/docs，使用自定义路由
+        redoc_url=None,
+        title=settings.PROJECT_NAME,
+        openapi_url=f"{settings.API_V1_STR}/openapi.json",
+        generate_unique_id_function=custom_generate_unique_id,
+        swagger_ui_oauth2_redirect_url=swagger_ui_oauth2_redirect_url  # 关键：设置重定向URL
+    )
+
+    # 4. 配置OpenAPI安全方案（核心：告诉Swagger支持OAuth2）
+    # --- 关键修改：重写 custom_openapi 函数 ---
+    def custom_openapi():
+        if app.openapi_schema:
+            return app.openapi_schema
+
+        # 直接从配置构建 Token URL
+        token_url = f"{settings.API_V1_STR}/login/access-token"
+
+        openapi_schema = get_openapi(
+            title=app.title,
+            version="1.0.0",
+            description="FastAPI RBAC项目（支持OAuth2认证）",
+            routes=app.routes,
+        )
+
+        # 添加OAuth2安全方案
+        openapi_schema["components"]["securitySchemes"] = {
+            "OAuth2PasswordBearer": {  # 方案名称
+                "type": "oauth2",
+                "flows": {  # 注意：这里是 flows，不是 flow
+                    "password": {
+                        "tokenUrl": token_url,  # 使用构建好的URL
+                        "scopes": {}
+                    }
+                }
+            }
+        }
+
+        # --- 关键补充：为所有需要认证的路由添加 security ---
+        # 这会自动为所有依赖了reusable_oauth2的路由添加安全要求
+        for path in openapi_schema["paths"].values():
+            for method in path.values():
+                # 检查操作是否需要认证（通过查看依赖项）
+                # 这是一个简化的检查，假设认证依赖是reusable_oauth2
+                if any("security" in dep or "oauth2" in str(dep).lower() for dep in method.get("security", [])):
+                    method["security"] = [{"OAuth2PasswordBearer": []}]
+
+        app.openapi_schema = openapi_schema
+        return app.openapi_schema
+
+    # 绑定自定义OpenAPI配置
+    app.openapi = custom_openapi
+
+    # 5. 挂载静态文件（Swagger UI资源）
+    static_dir = Path(__file__).parent / "api" / "static" / "swagger-ui"
+    if not static_dir.exists():
+        raise RuntimeError(f"Swagger UI静态文件目录不存在: {static_dir}")
+    app.mount(
+        "/static/swagger-ui",
+        StaticFiles(directory=str(static_dir)),
+        name="swagger_static"
+    )
+
+    # 6. 自定义Swagger UI路由（保留原有配置，确保oauth2_redirect_url正确）
+    @app.get("/docs", include_in_schema=False)
+    async def custom_swagger_ui_html():
+        return get_swagger_ui_html(
+            openapi_url=app.openapi_url,
+            title=f"{app.title} - Swagger UI",
+            swagger_js_url="/static/swagger-ui/swagger-ui-bundle.js",
+            swagger_css_url="/static/swagger-ui/swagger-ui.css",
+            swagger_favicon_url="/static/swagger-ui/favicon.png",
+            oauth2_redirect_url=app.swagger_ui_oauth2_redirect_url,  # 关键：传递重定向URL
+            # 可选：默认展开认证表单（提升用户体验）
+            init_oauth={
+                "clientId": "swagger-ui",  # 客户端ID（非必填，仅作标识）
+                "appName": app.title,
+                "scopes": []
+            }
+        )
+
+    # 7. OAuth2重定向路由（必须存在，否则认证后无法跳转）
+    @app.get(app.swagger_ui_oauth2_redirect_url, include_in_schema=False)
+    async def swagger_ui_redirect():
+        return get_swagger_ui_oauth2_redirect_html()
+
+    # 8. 配置CORS（确保前端可访问）
+    if settings.all_cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],  # 生产环境替换为具体前端域名
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["*"],
+        )
+
+    # 修复3：AppException异常处理器修正（类名首字母大写）
+    @app.exception_handler(AppException)
+    async def app_exception_handler(request: Request, exc: AppException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=ErrorResponse(
+                code=exc.status_code,
+                message=exc.detail,
+                details=None
+            ).model_dump()
+        )
+
+    # 修复4：SQLAlchemy异常处理器使用正确的类名
+    @app.exception_handler(IntegrityError)
+    async def sqlalchemy_exception_handler(request: Request, exc: IntegrityError):
+        return JSONResponse(
+            status_code=400,
+            content=ErrorResponse(
+                code=400,
+                message="Database integrity error",
+                details=str(exc)
+            ).model_dump()
+        )
+
+    # 9. 挂载API路由
+    app.include_router(api_router, prefix=settings.API_V1_STR)
+
+    # 10. 附加容器到app.state（便于后续访问）
+    app.state.container = container
+
+    return app
+
+
+# 导入全局reusable_oauth2（用于OpenAPI配置）
+from app.core.security import reusable_oauth2
+
+# 创建应用实例
+app = create_app()

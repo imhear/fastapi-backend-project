@@ -1,0 +1,81 @@
+"""
+开发手册模块业务层
+backend/app/services/manual_doc_service.py
+关联手册：《MVP 后端开发手册（二）- 主体文件 V3.7.md》
+上次更新：2025/12/3（本轮更新）
+"""
+from typing import List, Optional
+from sqlmodel.ext.asyncio.session import AsyncSession
+from app.db.repositories.manual_doc_repository import ManualDocRepository
+from app.schemas import DocTypeItem, DocTypeListResponse, DocItem, UserInfo, DocPageResponse
+from app.core.exceptions import ResourceNotFound, BadRequest
+
+
+class ManualDocService:  # 类名同步自解释命名
+    def __init__(self, manual_doc_repository: ManualDocRepository, async_db_session: AsyncSession):
+        """通过DI注入Repo实例（来自container.py的绑定配置）"""
+        self.manual_doc_repository = manual_doc_repository  # 注入Repo（无状态）
+        self.async_db_session = async_db_session  # 保留原始会话注入，未修改
+
+    async def get_active_category_list(self, offset: int = 0, limit: int = 10) -> DocTypeListResponse:
+        """获取启用分类列表（转换为响应模型）"""
+        categories = await self.manual_doc_repository.get_all_active_categories(offset=offset, limit=limit)
+        data = [
+            DocTypeItem(
+                item_code=cat.item_code,
+                item_name=cat.item_name,
+                sort=cat.sort
+            )
+            for cat in categories
+        ]
+        return DocTypeListResponse(code=200, message="success", data=data)
+
+    async def get_doc_list_by_page(
+            self, type_code: Optional[str] = None, offset: int = 0, limit: int = 10
+    ) -> DocPageResponse:
+        """文档分页查询（含参数校验与数据转换）"""
+        # 分页参数校验（保留原始逻辑，未修改）
+        if offset < 0:
+            raise BadRequest(detail="页码必须大于等于1")
+        if limit < 1 or limit > 100:
+            raise BadRequest(detail="每页条数需在1-100之间")
+
+        # 分类编码校验（保留原始逻辑，未修改）
+        if type_code and not await self.manual_doc_repository.is_category_valid(type_code):
+            raise BadRequest(detail=f"分类编码{type_code}不存在或未启用")
+
+        # 查询数据（保留原始逻辑，未修改）
+        docs, total = await self.manual_doc_repository.get_doc_list_with_pagination(type_code=type_code, offset=offset, limit=limit)
+
+        # 转换响应模型（最小化修改：仅替换 doc.type 为分类编码）
+        items = []
+        for doc in docs:
+            # 最小化修改3：从多对多关联中获取分类编码（无分类则为空字符串）
+            category_code = doc.doc_categories[0].item_code if doc.doc_categories else ""
+            
+            items.append(
+                DocItem(
+                    id=str(doc.id),
+                    filename=doc.filename,
+                    # 核心修正：用 category_code 替代 doc.type（不存在字段）
+                    type=category_code,
+                    file_path=doc.file_path,
+                    created_by=UserInfo(
+                        id=str(doc.created_by),
+                        username=doc.created_by_user.username if doc.created_by_user else "unknown"
+                    ),
+                    created_at=doc.created_at,
+                    is_deleted=doc.is_deleted
+                )
+            )
+
+        return DocPageResponse(
+            code=200,
+            message="success",
+            data={
+                "total": total,
+                "page": offset + 1,
+                "page_size": limit,
+                "items": items
+            }
+        )

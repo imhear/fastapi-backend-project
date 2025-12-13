@@ -1,0 +1,28 @@
+version: "3.8"
+services:
+  postgres:
+    image: localhost:5001/postgres:14
+    ports:
+      - 5433:5432
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: lasur888
+      POSTGRES_DB: fastapi_demo
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=C --lc-ctype=C -U postgres"
+    volumes:
+      - ~/postgres-docker/data:/var/lib/postgresql/data
+    restart: always
+  rabbitmq:
+    image: localhost:5001/rabbitmq:3.13-management
+    ports:
+      - 5672:5672
+      - 15672:15672
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    restart: always
+volumes:
+  rabbitmq_data: null

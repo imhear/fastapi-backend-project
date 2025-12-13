@@ -1,0 +1,105 @@
+"""
+权限校验工具文件
+backend/app/utils/permission_checker.py
+上次更新：2025/12/1
+"""
+from fastapi import Depends, HTTPException
+from sqlalchemy import select, or_
+from sqlalchemy.orm import joinedload
+from typing import Set, Callable, Awaitable
+
+from app.api.deps import get_current_user, AsyncSessionDep  # 替换原 from app.dependencies.dependencies import AsyncSessionDep
+from app.db.models import User, Role, Permission, user_roles, role_permissions
+# from app.dependencies.dependencies import AsyncSessionDep
+from sqlalchemy.orm import aliased
+
+
+async def get_user_permissions(user_id: str, session: AsyncSessionDep) -> Set[str]:
+    """
+    从数据库获取用户所有权限代码（包含角色关联权限）
+    参数:
+        user_id: 用户UUID字符串
+        session: 异步数据库会话
+    返回:
+        权限代码集合(如 {"user:read", "post:delete"})
+    """
+    # 1. 首先打印输入参数
+    print(f"==== 调试开始 ====")
+    print(f"输入用户ID: {user_id} (类型: {type(user_id)})")
+
+    # 2. 构建查询并打印原始SQL
+    query = (
+        select(Permission.code)
+        .select_from(User)
+        .join(user_roles, User.id == user_roles.c.user_id)
+        .join(Role, user_roles.c.role_id == Role.id)
+        .join(role_permissions, Role.id == role_permissions.c.role_id)
+        .join(Permission, role_permissions.c.permission_id == Permission.id)
+        .where(
+            User.id == user_id,
+            Permission.is_active == True,
+            Role.is_active == True
+        )
+    )
+    print(f"生成的SQL: {str(query)}")
+
+    # 3. 执行查询
+    result = await session.execute(query)
+
+    # 4. 将结果转换为列表（只调用一次all()）
+    rows = result.all()
+    print(f"查询结果行数: {len(rows)}")
+    print(f"完整结果集: {rows}")
+
+    # 5. 检查结果结构
+    if rows:
+        first_row = rows[0]
+        print(f"第一行数据类型: {type(first_row)}")
+        print(f"第一行内容: {first_row}")
+        print(f"第一行code属性: {first_row.code if hasattr(first_row, 'code') else '无code属性'}")
+
+    # 6. 最终返回
+    permissions = {row[0] for row in rows}
+    print(f"最终返回的权限集合: {permissions}")
+    print(f"==== 调试结束 ====")
+    return permissions
+
+
+def permission_checker(required_perm: str) -> Callable[[AsyncSessionDep], Awaitable[bool]]:
+    """
+    权限验证工厂函数（支持通配符）
+    参数:
+        required_perm: 所需权限代码(如 "user:read:list")
+    返回:
+        依赖注入函数
+    """
+
+    async def checker(
+            session: AsyncSessionDep,
+            current_user: User = Depends(get_current_user)
+    ) -> bool:
+        if current_user.is_superuser:
+            return True
+
+        user_perms = await get_user_permissions(current_user.id, session)
+
+        # 支持三级权限通配符
+        perm_parts = required_perm.split(':')
+        wildcards = [
+            required_perm,
+            f"{perm_parts[0]}:{perm_parts[1]}:*",
+            f"{perm_parts[0]}:*:*"
+        ]
+
+        if not any(perm in user_perms for perm in wildcards):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "Forbidden",
+                    "required": required_perm,
+                    "possessed": sorted(user_perms)
+                }
+            )
+        return True
+
+    return checker
