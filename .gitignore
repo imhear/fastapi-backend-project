@@ -1,5 +1,4 @@
-# ===================== 【系统通用规则】Mac+Win 双系统适配 =====================
-# Python 核心忽略
+# 系统通用规则
 __pycache__/
 app.egg-info/
 *.pyc
@@ -9,12 +8,10 @@ app.egg-info/
 .coverage
 htmlcov/
 .cache/
-.venv/                # 必须加 /，仅匹配目录，避免误忽略同名文件
-.env                  # 匹配 .env 文件
-.env.bak.20251213
+.venv/
+.env
 
-# ===================== 【系统特有规则】 =====================
-# Mac
+# Mac特有
 .DS_Store
 .DS_Store?
 ._*
@@ -22,14 +19,14 @@ htmlcov/
 .Trashes
 Icon?
 
-# Windows
+# Windows特有
 Thumbs.db
 *.tmp
 *.bak
-$RECYCLE.BIN
+.BIN
 :Zone.Identifier
 *.log
 
-# ===================== 【业务规则】 =====================
-data/                 # 加 / 确保只忽略目录
-docs/                 # 加 / 确保只忽略目录
+# 业务规则
+data/
+docs/
