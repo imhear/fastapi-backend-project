@@ -1,35 +1,35 @@
 # ===================== 【系统通用规则】Mac+Win 双系统适配 =====================
-# Python 核心忽略（通用）
-__pycache__/          # 仅匹配目录，避免误忽略同名文件
+# Python 核心忽略
+__pycache__/
 app.egg-info/
-*.pyc                 # Python 编译文件
-*.pyo                 # Python 优化编译文件（跨系统）
-*.pyd                 # Windows Python 扩展文件
+*.pyc
+*.pyo
+*.pyd
 .mypy_cache/
 .coverage
 htmlcov/
 .cache/
-.venv/                # 虚拟环境（Mac/Win 通用）
-.env                  # backend 目录下的 .env（直接忽略，无跨级）
+.venv/                # 必须加 /，仅匹配目录，避免误忽略同名文件
+.env                  # 匹配 .env 文件
 .env.bak.20251213
 
-# ===================== 【系统特有规则】消除跨系统冗余文件 =====================
-# Mac 系统特有
-.DS_Store             # Mac 文件夹元数据
+# ===================== 【系统特有规则】 =====================
+# Mac
+.DS_Store
 .DS_Store?
 ._*
 .Spotlight-V100
 .Trashes
 Icon?
 
-# Windows 系统特有
-Thumbs.db             # Win 缩略图缓存
-*.tmp                 # Win 临时文件
-*.bak                 # Win 备份文件
-$RECYCLE.BIN          # Win 回收站
-:Zone.Identifier      # Win 文件安全标识
-*.log                 # Win 日志文件
+# Windows
+Thumbs.db
+*.tmp
+*.bak
+$RECYCLE.BIN
+:Zone.Identifier
+*.log
 
-# ===================== 【业务规则】仅忽略 backend 内的冗余目录 =====================
-data/                 # backend/data 目录（直接忽略，无跨级）
-docs/                 # 新增：忽略backend/docs目录（解决docs被同步问题）
+# ===================== 【业务规则】 =====================
+data/                 # 加 / 确保只忽略目录
+docs/                 # 加 / 确保只忽略目录
